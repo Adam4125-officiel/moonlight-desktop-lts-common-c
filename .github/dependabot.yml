@@ -4,6 +4,7 @@
 version: 2
 updates:
   - package-ecosystem: "gitsubmodule"
+    open-pull-requests-limit: 0 # moonlight-lts: updates come with upstream merges
     directory: "/"
     schedule:
       interval: "daily"
