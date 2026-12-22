@@ -127,6 +127,11 @@ static PLT_EVENT idrFrameRequiredEvent;
 static PPLT_CRYPTO_CONTEXT encryptionCtx;
 static PPLT_CRYPTO_CONTEXT decryptionCtx;
 
+// moonlight-lts: Keeps the control stream alive while LiSendExecServerCmd() is using it.
+// These must be accessed with sequentially consistent ordering (see stopControlStream()).
+static atomic_bool serverCmdReady;
+static atomic_int serverCmdCallers;
+
 #define CONN_IMMEDIATE_POOR_LOSS_RATE 30
 #define CONN_CONSECUTIVE_POOR_LOSS_RATE 15
 #define CONN_OKAY_LOSS_RATE 5
@@ -143,6 +148,7 @@ static PPLT_CRYPTO_CONTEXT decryptionCtx;
 #define PTYPE_SET_MOTION_EVENT      0x5501 // Sunshine protocol extension
 #define PTYPE_SET_RGB_LED           0x5502 // Sunshine protocol extension
 #define PTYPE_DS_ADAPTIVE_TRIGGERS  0x5503 // Sunshine protocol extension
+#define PTYPE_EXEC_SERVER_CMD       0x3000 // moonlight-lts: Apollo protocol extension
 
 #define PAYLOAD_REQUEST_IDR_FRAME     "\x00\x00"
 #define PAYLOAD_LEN_REQUEST_IDR_FRAME 2
@@ -1446,6 +1452,12 @@ static void requestIdrFrameFunc(void* context) {
 
 // Stops the control stream
 int stopControlStream(void) {
+    // moonlight-lts: Reject new server commands and wait for those being sent
+    atomic_store(&serverCmdReady, false);
+    while (atomic_load(&serverCmdCallers) != 0) {
+        PltSleepMs(1);
+    }
+
     atomic_store_explicit(&stopping, true, memory_order_relaxed);
     LbqSignalQueueShutdown(&referenceFrameControlQueue);
     LbqSignalQueueShutdown(&frameFecStatusQueue);
@@ -1777,7 +1789,43 @@ int startControlStream(void) {
         }
     }
 
+    // moonlight-lts: Server commands can be sent now
+    atomic_store(&serverCmdReady, true);
+
     return 0;
+}
+
+// moonlight-lts: Send an Apollo server command request to the streaming machine
+int LiSendExecServerCmd(uint8_t cmdId) {
+    const uint8_t payload[4] = { cmdId, 0, 0, 0 };
+    int err;
+
+    // Register as a caller before checking the state, so stopControlStream() either
+    // waits for us or has already made this check fail.
+    atomic_fetch_add(&serverCmdCallers, 1);
+
+    if (!atomic_load(&serverCmdReady)) {
+        err = -2;
+    }
+    else if (!IS_SUNSHINE()) {
+        // This is a protocol extension that GFE doesn't support
+        err = LI_ERR_UNSUPPORTED;
+    }
+    else if (atomic_load_explicit(&disconnectPending, memory_order_relaxed)) {
+        // The host is gone and the receive thread may hold enetMutex for up to a second
+        err = -1;
+    }
+    else {
+        err = sendMessageEnet(PTYPE_EXEC_SERVER_CMD,
+                              sizeof(payload),
+                              payload,
+                              CTRL_CHANNEL_SERVERCTL,
+                              ENET_PACKET_FLAG_RELIABLE,
+                              false) ? 0 : -1;
+    }
+
+    atomic_fetch_sub(&serverCmdCallers, 1);
+    return err;
 }
 
 bool LiGetCurrentHostDisplayHdrMode(void) {

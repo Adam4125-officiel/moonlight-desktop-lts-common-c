@@ -897,6 +897,20 @@ int LiSendHighResScrollEvent(short scrollAmount);
 int LiSendHScrollEvent(signed char scrollClicks);
 int LiSendHighResHScrollEvent(short scrollAmount);
 
+// moonlight-lts: This function asks an Apollo host to run one of its configured server commands.
+// cmdId is the zero-based position of the command among the 'ServerCommand' tags in the host's
+// /serverinfo response. This is an Apollo protocol extension.
+//
+// Returns 0 if the request was sent, -1 if sending failed, -2 if there is no established
+// connection, or LI_ERR_UNSUPPORTED on GFE hosts. The host never replies, so 0 doesn't mean that
+// the command ran: Apollo silently ignores it if the client lacks the server command permission
+// or cmdId is out of range, and other Sunshine-based hosts ignore it entirely. Callers should only
+// offer commands listed in /serverinfo. Don't retry after -1, as the host may still get the request.
+//
+// This function is thread-safe and may be called at any time, including while the connection is
+// starting or stopping. It normally blocks for no more than about 10 milliseconds.
+int LiSendExecServerCmd(uint8_t cmdId);
+
 // This function returns a time in microseconds with an implementation-defined epoch.
 // It should only ever be compared with the return value from a previous call to itself.
 uint64_t LiGetMicroseconds(void);
